@@ -7,6 +7,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
+#include "vmstat.h"
 
 /*
  * the kernel's page table.
@@ -475,6 +476,102 @@ vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
     return 0;
   }
   return mem;
+}
+
+// Print the PTEs in page-table page pt (at level, 2 = root) whose
+// virtual addresses start at base, depth first in index order.
+// depth is the number of "| " to indent with.
+static void
+vmprint_level(pagetable_t pt, int level, uint64 base, int depth)
+{
+  char ind[2 * 3 + 1], flags[6];
+  int i, d;
+
+  for (d = 0; d < depth; d++) {
+    ind[2 * d] = '|';
+    ind[2 * d + 1] = ' ';
+  }
+  ind[2 * depth] = '\0';
+
+  for (i = 0; i < 512; i++) {
+    pte_t pte = pt[i];
+    uint64 va = base + ((uint64)i << PXSHIFT(level));
+    uint64 pa = PTE2PA(pte);
+
+    // Index order means every later entry is higher still: stop
+    // before the trapframe and trampoline pages.
+    if (va >= MAXVA - 2 * PGSIZE)
+      break;
+    if ((pte & PTE_V) == 0)
+      continue;
+
+    if (pte & (PTE_R | PTE_W | PTE_X)) {
+      // Leaf: show the RWXU flags.
+      flags[0] = ' ';
+      flags[1] = (pte & PTE_R) ? 'R' : '-';
+      flags[2] = (pte & PTE_W) ? 'W' : '-';
+      flags[3] = (pte & PTE_X) ? 'X' : '-';
+      flags[4] = (pte & PTE_U) ? 'U' : '-';
+      flags[5] = '\0';
+      // %p prints 0x and 16 zero-padded hex digits, i.e. 0x%016lx.
+      printk("%s%d va=%p pte=%p pa=%p%s\n", ind, i, (void *)va, (void *)pte,
+             (void *)pa, flags);
+    } else {
+      printk("%s%d va=%p pte=%p pa=%p\n", ind, i, (void *)va, (void *)pte,
+             (void *)pa);
+      if (level > 0)
+        vmprint_level((pagetable_t)pa, level - 1, va, depth + 1);
+    }
+  }
+}
+
+// Print a user page table: its root, then every valid PTE below the
+// trapframe and trampoline pages.
+void
+vmprint(pagetable_t pt)
+{
+  printk("root %p\n", (void *)pt);
+  vmprint_level(pt, 2, 0, 1);
+}
+
+// Count the page-table pages in the tree rooted at pt (level 2 = root),
+// including pt itself.
+static uint64
+vmcount_ptpages(pagetable_t pt, int level)
+{
+  uint64 n = 1;
+  int i;
+
+  if (level == 0)
+    return n;
+  for (i = 0; i < 512; i++) {
+    pte_t pte = pt[i];
+    if ((pte & PTE_V) && (pte & (PTE_R | PTE_W | PTE_X)) == 0)
+      n += vmcount_ptpages((pagetable_t)PTE2PA(pte), level - 1);
+  }
+  return n;
+}
+
+// Fill in *st for a process with page table pt and size sz.
+void
+vmstat_fill(pagetable_t pt, uint64 sz, struct vmstat *st)
+{
+  uint64 va;
+  pte_t *pte;
+
+  st->sz = sz;
+  st->resident = 0;
+  st->lazy = 0;
+  // Every page below sz is either mapped already or still lazy.
+  for (va = 0; va < sz; va += PGSIZE) {
+    pte = walk(pt, va, 0);
+    if (pte && (*pte & PTE_V))
+      st->resident++;
+    else
+      st->lazy++;
+  }
+  st->ptpages = vmcount_ptpages(pt, 2);
+  st->freepages = kfreepages();
 }
 
 int
