@@ -120,6 +120,14 @@ $U/_forktest: $U/forktest.o $(ULIB)
 	$(LD) $(LDFLAGS) -N -e main -Ttext 0 -o $U/_forktest $U/forktest.o $U/ulib.o $U/usys.o
 	$(OBJDUMP) -S $U/_forktest > $U/forktest.asm
 
+# Programs that use the thread library link uthread.o and uthread_switch.o.
+UTHREAD = $U/uthread.o $U/uthread_switch.o
+
+$U/_uthreadtest: $U/uthreadtest.o $(UTHREAD) $(ULIB) $U/user.ld
+	$(LD) $(LDFLAGS) -T $U/user.ld -o $@ $U/uthreadtest.o $(UTHREAD) $(ULIB)
+	$(OBJDUMP) -S $@ > $U/uthreadtest.asm
+	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $U/uthreadtest.sym
+
 mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
 	gcc -Wno-unknown-attributes -I. -o mkfs/mkfs mkfs/mkfs.c
 
@@ -152,6 +160,7 @@ UPROGS=\
 	$U/_sync\
 	$U/_pgtbl\
 	$U/_vmstattest\
+	$U/_uthreadtest\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
